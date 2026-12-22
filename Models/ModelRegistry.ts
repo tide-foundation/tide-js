@@ -1215,7 +1215,62 @@ class AttestationUnitSignRequestBuilder extends HumanReadableModelBuilder {
     // produce a valid approval.
 }
 
+// Draft layout (ORK ResourceIdentityCrlSignRequest): element 0 is the realm_config attestation;
+// element 1 is the CRL request [crlNumber, validity (8 bytes BE seconds), revoked entries].
+// Each revoked entry is [serial, revokedAt (8 bytes BE Unix seconds)].
+class ResourceIdentityCrlSignRequestBuilder extends HumanReadableModelBuilder {
+    _name = "ResourceIdentityCrl";
+    _version = "1";
+    get _id() { return this._name + ":" + this._version; }
+    _realmName: string = "";
+    _crlNumber: string = "";
+    _validitySeconds: number = 0;
+    _revoked: { serial: string; revokedAt: string }[] = [];
+    constructor(data, reqId) {
+        super(data, reqId);
+        if (!data) return;
+        this.deserialize();
+        this._humanReadableName = `Certificate Revocation List for ${this._realmName} (CRL #${this._crlNumber})`;
+    }
+    deserialize() {
+        // attestation is CBOR unit + 64 byte signature, decodeCbor ignores the trailing signature
+        this._realmName = decodeCbor(GetValue(this._draft, 0)).payload.name;
+
+        const request = GetValue(this._draft, 1);
+        this._crlNumber = BigInt("0x" + Bytes2Hex(GetValue(request, 0))).toString();
+        this._validitySeconds = Number(readBigUint64BE(GetValue(request, 1)));
+
+        const revoked = GetValue(request, 2);
+        const holder: any = {};
+        for (let i = 0; TryGetValue(revoked, i, holder); i++) {
+            const entry = holder.result;
+            this._revoked.push({
+                serial: Bytes2Hex(GetValue(entry, 0)),
+                revokedAt: new Date(Number(readBigUint64BE(GetValue(entry, 1))) * 1000).toISOString(),
+            });
+        }
+    }
+    getDetailsMap(): any {
+        let summary: any = {};
+        summary["Realm Name"] = this._realmName;
+        summary["CRL Number"] = this._crlNumber;
+        summary["Validity (hours)"] = (this._validitySeconds / 3600).toString();
+        summary["Revoked Certificates"] = this._revoked.length.toString();
+        this._revoked.forEach((r, i) => {
+            summary[`Revoked ${i + 1} Serial`] = r.serial;
+            summary[`Revoked ${i + 1} Revoked At`] = r.revokedAt;
+        });
+        return summary;
+    }
+}
+
+function readBigUint64BE(bytes: Uint8Array): bigint {
+    if (bytes.length !== 8) throw new Error(`expected 8-byte big-endian integer, got ${bytes.length} bytes`);
+    return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getBigUint64(0, false);
+}
+
 const modelBuildersMap = {
+    [new ResourceIdentityCrlSignRequestBuilder(null as any, null as any)._id]: ResourceIdentityCrlSignRequestBuilder,
     [new OffboardSignRequestBuilder(null as any, null as any)._id]: OffboardSignRequestBuilder,
     [new LicenseSignRequestBuilder(null as any, null as any)._id]: LicenseSignRequestBuilder,
     [new TestInitSignRequestBuilder(null as any, null as any)._id]: TestInitSignRequestBuilder,
